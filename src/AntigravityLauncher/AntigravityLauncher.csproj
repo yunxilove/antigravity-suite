@@ -7,5 +7,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>AntigravityLauncher</AssemblyName>
     <RootNamespace>AntigravityLauncher</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\*.png" />
+  </ItemGroup>
 </Project>

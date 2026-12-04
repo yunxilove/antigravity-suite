@@ -49,15 +49,41 @@ internal static class InstallerService
         process?.WaitForExit();
     }
 
-    public static void CreateDesktopShortcut(string suiteRoot, string antigravityExe)
+    /// <summary>Creates "Antigravity Suite.lnk" on the desktop, pointing at the patcher/launcher.</summary>
+    public static void CreateSuiteShortcut(string suiteRoot)
+    {
+        var exe = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
+        if (!File.Exists(exe)) return;
+        SaveShortcut(Path.Combine(Desktop, "Antigravity Suite.lnk"), exe, "", $"{exe},0", suiteRoot);
+    }
+
+    /// <summary>Restores the official shortcuts to launch Antigravity directly with the debug port.</summary>
+    public static void RepairOfficialShortcuts(string antigravityExe)
+    {
+        if (!File.Exists(antigravityExe)) return;
+        var workDir = Path.GetDirectoryName(antigravityExe) ?? "";
+        var icon = $"{antigravityExe},0";
+
+        var desktopLink = Path.Combine(Desktop, "Antigravity.lnk");
+        SaveShortcut(desktopLink, antigravityExe, "--remote-debugging-port=0", icon, workDir);
+
+        var startMenuLink = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+            "Programs", "Antigravity", "Antigravity.lnk");
+        if (File.Exists(startMenuLink))
+            SaveShortcut(startMenuLink, antigravityExe, "--remote-debugging-port=0", icon, workDir);
+    }
+
+    private static void SaveShortcut(string path, string target, string arguments, string icon, string workDir)
     {
         var type = Type.GetTypeFromProgID("WScript.Shell");
         if (type is null) return;
         dynamic shell = Activator.CreateInstance(type)!;
-        dynamic link = shell.CreateShortcut(Path.Combine(Desktop, "Antigravity.lnk"));
-        link.TargetPath = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
-        link.IconLocation = $"{antigravityExe},0";
-        link.WorkingDirectory = suiteRoot;
+        dynamic link = shell.CreateShortcut(path);
+        link.TargetPath = target;
+        link.Arguments = arguments;
+        link.IconLocation = icon;
+        link.WorkingDirectory = workDir;
         link.Save();
     }
 
@@ -77,8 +103,38 @@ internal static class InstallerService
         Run(nodeExe, $"\"{Path.Combine(suiteRoot, "cn", "localization_engine.js")}\" --huifu --no-kill", antigravityDir);
         var prism = Path.Combine(suiteRoot, "prism", "obsidian-prism-installer.exe");
         if (File.Exists(prism)) Run(prism, "--uninstall --silent", Path.GetDirectoryName(prism)!);
-        var shortcut = Path.Combine(Desktop, "Antigravity.lnk");
-        if (File.Exists(shortcut)) File.Delete(shortcut);
+
+        var suiteShortcut = Path.Combine(Desktop, "Antigravity Suite.lnk");
+        if (File.Exists(suiteShortcut)) try { File.Delete(suiteShortcut); } catch { }
+
+        var official = Path.Combine(Desktop, "Antigravity.lnk");
+        if (File.Exists(official)) CleanOfficialShortcut(official, suiteRoot);
+    }
+
+    private static void CleanOfficialShortcut(string path, string suiteRoot)
+    {
+        try
+        {
+            var type = Type.GetTypeFromProgID("WScript.Shell");
+            if (type is null) return;
+            dynamic shell = Activator.CreateInstance(type)!;
+            dynamic link = shell.CreateShortcut(path);
+
+            var launcher = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
+            if (string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(path); // legacy launcher shortcut
+                return;
+            }
+
+            var arguments = (string)link.Arguments;
+            if (arguments.Contains("--remote-debugging-port=0"))
+            {
+                link.Arguments = arguments.Replace("--remote-debugging-port=0", "").Trim();
+                link.Save();
+            }
+        }
+        catch { }
     }
 
     public static string NodeExe(string suiteRoot)

@@ -25,7 +25,7 @@
 param(
     [string]$UpstreamDir = 'upstream',
     [string]$DistDir = 'dist',
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.0.1',
     [switch]$SkipFetch,
     [bool]$SelfContained = $true,
     [switch]$DeployLocal,
@@ -409,6 +409,43 @@ try {
     }
 
     Assert-File -Path $projectPath -Description 'launcher project'
+
+    Write-Section 'Verifying embedded launcher assets'
+    $projectDirectory = Split-Path -Parent $projectPath
+    $appIconPath = Join-Path $projectDirectory 'app.ico'
+    Assert-File -Path $appIconPath -Description 'launcher application icon (app.ico)'
+
+    $assetDirectory = Join-Path $projectDirectory 'Assets'
+    $mascotAssets = @('mascot_working.png', 'mascot_done.png', 'mascot_alert.png')
+    foreach ($assetName in $mascotAssets) {
+        Assert-File -Path (Join-Path $assetDirectory $assetName) -Description ('launcher mascot asset (' + $assetName + ')')
+    }
+
+    # The csproj may not declare the mascot PNGs explicitly. Unless it already
+    # embeds Assets/*.png, generate a targets file that adds them with the exact
+    # logical names StatusMascotForm looks up:
+    #   AntigravityLauncher.Assets.<file>.png
+    $launcherPublishProperties = @()
+    $projectText = Get-Content -LiteralPath $projectPath -Raw
+    if ($projectText -notmatch '<EmbeddedResource[^>]+Include\s*=\s*"[^"]*Assets[\\/][^"]*\.png') {
+        $embeddedAssetsTargets = Join-Path $workRoot 'EmbeddedLauncherAssets.targets'
+        $assetPattern = [System.Security.SecurityElement]::Escape((Join-Path $assetDirectory '*.png'))
+        $targetsContent = @"
+<Project>
+  <ItemGroup>
+    <EmbeddedResource Include="$assetPattern" LogicalName="AntigravityLauncher.Assets.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
+"@
+        Write-Utf8NoBom -Path $embeddedAssetsTargets -Content $targetsContent
+        $launcherPublishProperties += ('-p:CustomBeforeMicrosoftCommonTargets=' + $embeddedAssetsTargets)
+        Write-Host '    Assets\*.png will be embedded via a generated targets file.'
+    }
+    else {
+        Write-Host '    Assets\*.png are embedded by the project file.'
+    }
+    Write-Host ('    Application icon: ' + $appIconPath)
+
     $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
     if (-not $dotnet) {
         throw 'dotnet was not found on PATH. Install the .NET 10 SDK.'
@@ -429,13 +466,14 @@ try {
         ('--self-contained:' + $selfContainedValue),
         '-p:PublishSingleFile=true',
         '-p:IncludeNativeLibrariesForSelfExtract=true',
+        ('-p:ApplicationIcon=' + $appIconPath),
         ('-p:Version=' + $Version),
         ('-p:InformationalVersion=' + $Version),
         '-p:DebugType=None',
         '-p:DebugSymbols=false',
         '-o', $publishDirectory,
         '--nologo'
-    )
+    ) + $launcherPublishProperties
 
     Write-Host ('    dotnet ' + ($publishArguments -join ' '))
     & dotnet @publishArguments
@@ -511,21 +549,55 @@ try {
         $deployConfig = Join-Path $deployRoot 'cn\proxy_config\config.json'
         $hadExistingConfig = Test-Path -LiteralPath $deployConfig -PathType Leaf
 
+        # Snapshot machine-local files that must survive a redeploy. Copy-Tree
+        # only overwrites, but restoring from the snapshot also repairs damage
+        # from a partial/crashed copy or a future staging change.
+        $preservedDeployFiles = @(
+            @{
+                Path    = $deployConfig
+                Label   = 'cn\proxy_config\config.json'
+                Backup  = (Join-Path $workRoot 'preserve-proxy-config.json')
+            },
+            @{
+                Path    = (Join-Path $deployRoot 'asar-cache.txt')
+                Label   = 'asar-cache.txt'
+                Backup  = (Join-Path $workRoot 'preserve-asar-cache.txt')
+            }
+        )
+        foreach ($preserved in $preservedDeployFiles) {
+            $preserved.Existed = Test-Path -LiteralPath $preserved.Path -PathType Leaf
+            if ($preserved.Existed) {
+                Copy-Item -LiteralPath $preserved.Path -Destination $preserved.Backup -Force
+            }
+        }
+
         Copy-Item -LiteralPath (Join-Path $stagingRoot 'AntigravityLauncher.exe') -Destination (Join-Path $deployRoot 'AntigravityLauncher.exe') -Force
         Copy-Tree -Source (Join-Path $stagingRoot 'runtime') -Destination (Join-Path $deployRoot 'runtime')
         Copy-Tree -Source (Join-Path $stagingRoot 'cn') -Destination (Join-Path $deployRoot 'cn')
         Copy-Tree -Source (Join-Path $stagingRoot 'prism') -Destination (Join-Path $deployRoot 'prism')
         Write-Host ('    Copied launcher, runtime, cn and prism to ' + $deployRoot)
 
-        if ($hadExistingConfig) {
-            if (-not (Test-Path -LiteralPath $deployConfig -PathType Leaf)) {
-                throw 'The existing proxy config.json was lost during deployment.'
+        foreach ($preserved in $preservedDeployFiles) {
+            if (-not $preserved.Existed) { continue }
+
+            if (-not (Test-Path -LiteralPath $preserved.Path -PathType Leaf)) {
+                Copy-Item -LiteralPath $preserved.Backup -Destination $preserved.Path -Force
+                Write-Host ('    Restored existing ' + $preserved.Label + ' after deployment.')
+                continue
             }
+
+            if ((Get-Sha256 -Path $preserved.Path) -ne (Get-Sha256 -Path $preserved.Backup)) {
+                Copy-Item -LiteralPath $preserved.Backup -Destination $preserved.Path -Force
+                Write-Host ('    Restored existing ' + $preserved.Label + ' (content changed during deployment).')
+                continue
+            }
+
+            Write-Host ('    Preserved existing ' + $preserved.Label + '.')
+        }
+
+        if ($hadExistingConfig) {
             if ($importConfigFull) {
                 Write-Host '    Existing cn\proxy_config\config.json kept; -ImportProxyConfig was skipped to avoid overwriting it.'
-            }
-            else {
-                Write-Host '    Preserved existing cn\proxy_config\config.json.'
             }
         }
         elseif ($importConfigFull) {
