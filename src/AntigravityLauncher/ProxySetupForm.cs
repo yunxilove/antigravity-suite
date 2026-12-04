@@ -98,7 +98,6 @@ internal sealed class ProxySetupForm : Form
         if (selectedType == "skip")
         {
             File.WriteAllText(disabled, "disabled");
-            if (File.Exists(_config)) File.Delete(_config);
             return true;
         }
         if (string.IsNullOrWhiteSpace(_host.Text))

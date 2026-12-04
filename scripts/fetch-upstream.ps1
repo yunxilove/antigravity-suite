@@ -368,7 +368,8 @@ function Remove-DevOnlyItems {
                 $_.Name -ieq 'showimg' -or
                 $_.Name -ieq 'tests' -or
                 $_.Name -ieq '.github' -or
-                $_.Name -like '.git*'
+                $_.Name -like '.git*' -or
+                (-not $_.PSIsContainer -and $_.Extension -in @('.command', '.sh'))
             } |
             Sort-Object { $_.FullName.Length } -Descending
     )

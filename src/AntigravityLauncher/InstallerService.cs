@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace AntigravityLauncher;
 
@@ -113,20 +115,47 @@ internal static class InstallerService
 
     private static void CleanOfficialShortcut(string path, string suiteRoot)
     {
+        if (!File.Exists(path)) return;
+
+        try
+        {
+            var type = Type.GetTypeFromProgID("WScript.Shell");
+            if (type is not null)
+            {
+                dynamic shell = Activator.CreateInstance(type)!;
+                dynamic link = shell.CreateShortcut(path);
+                var launcher = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
+                if (string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Delete(path); // legacy launcher shortcut
+                    return;
+                }
+            }
+        }
+        catch { }
+
+        StripDebugPort(path);
+    }
+
+    /// <summary>Removes the debug-port argument when Prism is gone but localization/proxy remain.</summary>
+    public static void StripDebugPortFromOfficialShortcuts(string antigravityExe)
+    {
+        if (!File.Exists(antigravityExe)) return;
+        StripDebugPort(Path.Combine(Desktop, "Antigravity.lnk"));
+        StripDebugPort(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+            "Programs", "Antigravity", "Antigravity.lnk"));
+    }
+
+    private static void StripDebugPort(string path)
+    {
+        if (!File.Exists(path)) return;
         try
         {
             var type = Type.GetTypeFromProgID("WScript.Shell");
             if (type is null) return;
             dynamic shell = Activator.CreateInstance(type)!;
             dynamic link = shell.CreateShortcut(path);
-
-            var launcher = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
-            if (string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(path); // legacy launcher shortcut
-                return;
-            }
-
             var arguments = (string)link.Arguments;
             if (arguments.Contains("--remote-debugging-port=0"))
             {
@@ -135,6 +164,79 @@ internal static class InstallerService
             }
         }
         catch { }
+    }
+
+    /// <summary>Deletes injected proxy files from the client; never touches SuiteRoot\cn\proxy_config.</summary>
+    public static void RemoveProxyFilesFromClient(string antigravityDir)
+    {
+        foreach (var name in new[] { "version.dll", "antigravity-proxy.vsix", "config.json", "config.template.json" })
+        {
+            var file = Path.Combine(antigravityDir, name);
+            if (File.Exists(file)) try { File.Delete(file); } catch { }
+        }
+    }
+
+    /// <summary>Compares client proxy files by SHA-256; optionally copies them. Returns true when fully in sync.</summary>
+    public static bool SyncProxyFilesToClient(string suiteRoot, string antigravityDir, bool copy)
+    {
+        var source = Path.Combine(suiteRoot, "cn", "proxy_config");
+        if (!Directory.Exists(source)) return true;
+
+        if (File.Exists(Path.Combine(source, ".proxy-disabled")))
+        {
+            var present = new[] { "version.dll", "antigravity-proxy.vsix", "config.json", "config.template.json" }
+                .Any(name => File.Exists(Path.Combine(antigravityDir, name)));
+            if (!present) return true;
+            if (copy) RemoveProxyFilesFromClient(antigravityDir);
+            return copy;
+        }
+
+        var inSync = true;
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            var name = Path.GetFileName(file);
+            if (name.Equals("config.template.json", StringComparison.OrdinalIgnoreCase) || name.StartsWith('.')) continue;
+
+            var target = Path.Combine(antigravityDir, name);
+            var same = File.Exists(target) && Hash(file).SequenceEqual(Hash(target));
+            if (same) continue;
+
+            if (copy) File.Copy(file, target, true);
+            else inSync = false;
+        }
+        return inSync;
+    }
+
+    /// <summary>Uninstalls Prism without --purge-data, preserving config.json and wallpapers/.</summary>
+    public static void UninstallPrism(string suiteRoot, string antigravityDir)
+    {
+        Kill("obsidian-prism-watcher");
+        RunPrism(suiteRoot, "--uninstall --silent");
+        Kill("obsidian-prism-watcher");
+        StripDebugPortFromOfficialShortcuts(Path.Combine(antigravityDir, "Antigravity.exe"));
+    }
+
+    /// <summary>Returns e.g. "socks5 127.0.0.1:7897", or "未配置" when no usable config exists.</summary>
+    public static string GetProxySummary(string suiteRoot)
+    {
+        var path = Path.Combine(suiteRoot, "cn", "proxy_config", "config.json");
+        try
+        {
+            if (!File.Exists(path)) return "未配置";
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.TryGetProperty("proxy", out var proxy) &&
+                proxy.TryGetProperty("type", out var type) &&
+                proxy.TryGetProperty("host", out var host) &&
+                proxy.TryGetProperty("port", out var port) &&
+                type.GetString() is { Length: > 0 } typeName &&
+                host.GetString() is { Length: > 0 } hostName &&
+                port.TryGetInt32(out var portNumber))
+            {
+                return $"{typeName} {hostName}:{portNumber}";
+            }
+        }
+        catch { }
+        return "未配置";
     }
 
     public static string NodeExe(string suiteRoot)
@@ -189,4 +291,6 @@ internal static class InstallerService
 
     private static bool IsJunction(string path) =>
         (new DirectoryInfo(path).Attributes & FileAttributes.ReparsePoint) != 0;
+
+    private static byte[] Hash(string path) => SHA256.HashData(File.ReadAllBytes(path));
 }
