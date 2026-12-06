@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
     Builds the Antigravity Suite release archive.
@@ -6,12 +6,33 @@
 .DESCRIPTION
     Fetches (unless -SkipFetch), publishes the launcher as a self-contained
     win-x64 single file, assembles a clean AntigravitySuite staging folder,
-    creates dist\AntigravitySuite-win-x64-v<Version>.zip and
-    dist\SHA256SUMS.txt.
+    creates the portable zip, compiles the single-file setup executable that
+    embeds the portable payload, and writes dist\SHA256SUMS.txt.
 
-    -DeployLocal additionally copies the build to C:\AntigravitySuite and
-    ensures %LOCALAPPDATA%\obsidian-prism is a junction to the suite's prism
-    directory, migrating existing config.json and wallpapers safely.
+    Two editions are supported and can be built together with -Edition All:
+
+      Full     transparent proxy build with cn\proxy_config\version.dll.
+               Produces AntigravitySuite-win-x64-v<Version>-portable.zip and
+               AntigravitySuite-win-x64-v<Version>-setup.exe.
+
+      NoProxy  pure build compiled with NO_PROXY; cn\proxy_config is removed.
+               Produces ...-v<Version>-noproxy-portable.zip and
+               ...-v<Version>-noproxy-setup.exe.
+
+    Each edition is published and staged in its own directory under the
+    temporary work root so the two builds never pollute each other.
+
+    -DeployLocal additionally copies the selected edition ($DeployEdition) to
+    C:\AntigravitySuite and ensures %LOCALAPPDATA%\obsidian-prism is a junction
+    to the suite's prism directory, migrating existing config.json and
+    wallpapers safely.
+
+.PARAMETER Edition
+    Which edition(s) to build: All (default), Full, or NoProxy.
+
+.PARAMETER DeployEdition
+    Which built edition -DeployLocal installs: Full or NoProxy (default).
+    Must have been selected by -Edition.
 
 .PARAMETER SelfContained
     Defaults to $true. Pass -SelfContained:$false for a framework-dependent
@@ -19,7 +40,8 @@
 
 .PARAMETER ImportProxyConfig
     Optional path to a proxy config.json to install into
-    C:\AntigravitySuite\cn\proxy_config\config.json. Requires -DeployLocal.
+    C:\AntigravitySuite\cn\proxy_config\config.json. Requires -DeployLocal
+    with -DeployEdition Full.
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +49,10 @@ param(
     [string]$DistDir = 'dist',
     [string]$Version = '1.0.1',
     [switch]$SkipFetch,
+    [ValidateSet('All', 'Full', 'NoProxy')]
+    [string]$Edition = 'All',
+    [ValidateSet('Full', 'NoProxy')]
+    [string]$DeployEdition = 'NoProxy',
     [bool]$SelfContained = $true,
     [switch]$DeployLocal,
     [string]$ImportProxyConfig,
@@ -353,6 +379,14 @@ $originalLocation = (Get-Location).Path
 $scriptDirectory = $PSScriptRoot
 $repoRoot = Split-Path -Parent $scriptDirectory
 $projectPath = Join-Path $repoRoot 'src\AntigravityLauncher\AntigravityLauncher.csproj'
+$launcherSourceDirectory = Join-Path $repoRoot 'src\AntigravityLauncher'
+$setupSourceDirectory = Join-Path $repoRoot 'src\AntigravitySetup'
+$setupProgramPath = Join-Path $setupSourceDirectory 'Program.cs'
+$setupFormPath = Join-Path $setupSourceDirectory 'SetupForm.cs'
+$setupManifestPath = Join-Path $setupSourceDirectory 'app.manifest'
+$setupIconPath = Join-Path $launcherSourceDirectory 'app.ico'
+$setupMascotPath = Join-Path $launcherSourceDirectory 'Assets\mascot_done.png'
+$cscPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $importConfigFull = $null
 
 $Version = Normalize-Version -Value $Version
@@ -360,9 +394,21 @@ if ($Version -notmatch '^\d') {
     throw 'Version normalization failed.'
 }
 
+$editions = @('Full', 'NoProxy')
+if ($Edition -ne 'All') {
+    $editions = @($Edition)
+}
+
+if ($DeployLocal -and ($editions -notcontains $DeployEdition)) {
+    throw ('-DeployEdition {0} is not built by -Edition {1}. Use -Edition All or match the edition.' -f $DeployEdition, $Edition)
+}
+
 if (-not [string]::IsNullOrWhiteSpace($ImportProxyConfig)) {
     if (-not $DeployLocal) {
         throw '-ImportProxyConfig requires -DeployLocal.'
+    }
+    if ($DeployEdition -ne 'Full') {
+        throw '-ImportProxyConfig requires -DeployEdition Full (the NoProxy edition has no proxy config).'
     }
     $importConfigFull = Get-AbsolutePath -Path $ImportProxyConfig -BasePath $originalLocation
     Assert-File -Path $importConfigFull -Description 'proxy config to import'
@@ -452,118 +498,258 @@ try {
     }
 
     Write-Section 'Publishing AntigravityLauncher'
-    $publishDirectory = Join-Path $workRoot 'publish'
+
     $selfContainedValue = 'false'
     if ($SelfContained) {
         $selfContainedValue = 'true'
     }
 
-    $publishArguments = @(
-        'publish',
-        $projectPath,
-        '-c', 'Release',
-        '-r', 'win-x64',
-        ('--self-contained:' + $selfContainedValue),
-        '-p:PublishSingleFile=true',
-        '-p:IncludeNativeLibrariesForSelfExtract=true',
-        ('-p:ApplicationIcon=' + $appIconPath),
-        ('-p:Version=' + $Version),
-        ('-p:InformationalVersion=' + $Version),
-        '-p:DebugType=None',
-        '-p:DebugSymbols=false',
-        '-o', $publishDirectory,
-        '--nologo'
-    ) + $launcherPublishProperties
-
-    Write-Host ('    dotnet ' + ($publishArguments -join ' '))
-    & dotnet @publishArguments
-    if ($LASTEXITCODE -ne 0) {
-        throw ('dotnet publish failed with exit code ' + $LASTEXITCODE)
-    }
-
-    $publishedExe = Join-Path $publishDirectory 'AntigravityLauncher.exe'
-    Assert-File -Path $publishedExe -Description 'published launcher executable'
-
-    Write-Section 'Assembling clean staging folder'
-    $stagingRoot = Join-Path $workRoot 'AntigravitySuite'
-    New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
-    Copy-Item -LiteralPath $publishedExe -Destination (Join-Path $stagingRoot 'AntigravityLauncher.exe') -Force
-
-    Copy-Tree -Source (Join-Path $upstreamRoot 'runtime') -Destination (Join-Path $stagingRoot 'runtime')
-    Copy-Tree -Source (Join-Path $upstreamRoot 'cn') -Destination (Join-Path $stagingRoot 'cn')
-    Copy-Tree -Source (Join-Path $upstreamRoot 'prism') -Destination (Join-Path $stagingRoot 'prism')
-
-    # Release packages must never contain a machine-local proxy config.
-    $stagedLocalConfig = Join-Path $stagingRoot 'cn\proxy_config\config.json'
-    if (Test-Path -LiteralPath $stagedLocalConfig) {
-        Remove-Item -LiteralPath $stagedLocalConfig -Force
-    }
-    Assert-File -Path (Join-Path $stagingRoot 'cn\proxy_config\config.template.json') -Description 'proxy config template'
-
-    foreach ($document in @('README.md', 'LICENSE', 'NOTICE')) {
-        Copy-Item -LiteralPath (Join-Path $repoRoot $document) -Destination (Join-Path $stagingRoot $document) -Force
-    }
-
-    Write-Section 'Creating release archive'
     $distRoot = Get-AbsolutePath -Path $DistDir -BasePath $repoRoot
     New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
-    $zipName = 'AntigravitySuite-win-x64-v{0}.zip' -f $Version
-    $zipPath = Join-Path $distRoot $zipName
-    New-ZipFromDirectory -SourceDirectory $stagingRoot -DestinationPath $zipPath -EntryRoot 'AntigravitySuite'
-    Assert-File -Path $zipPath -Description 'release archive'
+    $releaseArtifacts = @()
+    $editionStagingRoots = @{}
 
-    # Verify that the archive root is AntigravitySuite/.
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-    try {
-        foreach ($entry in $archive.Entries) {
-            if (-not $entry.FullName.StartsWith('AntigravitySuite/', [System.StringComparison]::Ordinal)) {
-                throw ('Unexpected zip entry outside AntigravitySuite/: ' + $entry.FullName)
+    foreach ($currentEdition in $editions) {
+        Write-Section ('Building edition: ' + $currentEdition)
+
+        # Each edition gets its own publish + staging directory so the Full and
+        # NoProxy trees never contaminate one another.
+        $editionKey = $currentEdition.ToLowerInvariant()
+        $editionRoot = Join-Path $workRoot $editionKey
+        $publishDirectory = Join-Path $editionRoot 'publish'
+        $stagingRoot = Join-Path $editionRoot 'AntigravitySuite'
+        $editionStagingRoots[$currentEdition] = $stagingRoot
+
+        $editionPublishProperties = @($launcherPublishProperties)
+        if ($currentEdition -eq 'NoProxy') {
+            $editionPublishProperties += '-p:DisableProxyModule=true'
+        }
+
+        $publishArguments = @(
+            'publish',
+            $projectPath,
+            '-c', 'Release',
+            '-r', 'win-x64',
+            ('--self-contained:' + $selfContainedValue),
+            '-p:PublishSingleFile=true',
+            '-p:IncludeNativeLibrariesForSelfExtract=true',
+            ('-p:ApplicationIcon=' + $appIconPath),
+            ('-p:Version=' + $Version),
+            ('-p:InformationalVersion=' + $Version),
+            '-p:DebugType=None',
+            '-p:DebugSymbols=false',
+            '-o', $publishDirectory,
+            '--nologo'
+        ) + $editionPublishProperties
+
+        Write-Host ('    dotnet ' + ($publishArguments -join ' '))
+        & dotnet @publishArguments
+        if ($LASTEXITCODE -ne 0) {
+            throw ('dotnet publish failed with exit code ' + $LASTEXITCODE + ' (' + $currentEdition + ')')
+        }
+
+        $publishedExe = Join-Path $publishDirectory 'AntigravityLauncher.exe'
+        Assert-File -Path $publishedExe -Description ('published launcher executable (' + $currentEdition + ')')
+
+        Write-Section ('Assembling clean staging folder (' + $currentEdition + ')')
+        New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
+        Copy-Item -LiteralPath $publishedExe -Destination (Join-Path $stagingRoot 'AntigravityLauncher.exe') -Force
+
+        Copy-Tree -Source (Join-Path $upstreamRoot 'runtime') -Destination (Join-Path $stagingRoot 'runtime')
+        Copy-Tree -Source (Join-Path $upstreamRoot 'cn') -Destination (Join-Path $stagingRoot 'cn')
+        Copy-Tree -Source (Join-Path $upstreamRoot 'prism') -Destination (Join-Path $stagingRoot 'prism')
+
+        # Release packages must never contain a machine-local proxy config.
+        $stagedLocalConfig = Join-Path $stagingRoot 'cn\proxy_config\config.json'
+        if (Test-Path -LiteralPath $stagedLocalConfig) {
+            Remove-Item -LiteralPath $stagedLocalConfig -Force
+        }
+
+        if ($currentEdition -eq 'NoProxy') {
+            # The pure edition ships no version.dll, VSIX, or config template:
+            # drop the whole proxy_config folder and prove it is gone.
+            $stagedProxyDir = Join-Path $stagingRoot 'cn\proxy_config'
+            if (Test-Path -LiteralPath $stagedProxyDir) {
+                Remove-Item -LiteralPath $stagedProxyDir -Recurse -Force
+            }
+            if (Test-Path -LiteralPath $stagedProxyDir) {
+                throw ('NoProxy staging still contains cn\proxy_config: ' + $stagedProxyDir)
             }
         }
-    }
-    finally {
-        $archive.Dispose()
+        else {
+            Assert-File -Path (Join-Path $stagingRoot 'cn\proxy_config\config.template.json') -Description 'proxy config template'
+            Assert-File -Path (Join-Path $stagingRoot 'cn\proxy_config\version.dll') -Description 'proxy version.dll'
+        }
+
+        foreach ($document in @('README.md', 'LICENSE', 'NOTICE')) {
+            Copy-Item -LiteralPath (Join-Path $repoRoot $document) -Destination (Join-Path $stagingRoot $document) -Force
+        }
+
+        Write-Section ('Creating portable release archive (' + $currentEdition + ')')
+
+        # Pin a warning folder to the top of the extracted portable folder. The
+        # leading "!" keeps it sorted first so users read it before touching the
+        # cn\ or prism\ installers directly.
+        $portableNoticeDir = Join-Path $stagingRoot '!便携版中的内容不可以删除'
+        New-Item -ItemType Directory -Force -Path $portableNoticeDir | Out-Null
+        $portableNoticeText = '本文件夹为 Antigravity Suite 便携版运行目录，切勿删除或移动整个解压文件夹。请返回上一级目录，直接双击 AntigravityLauncher.exe 启动控制面板并自动完成注入（无需手动点击 cn 下的 .bat 或 prism 下的安装器）。'
+        Write-Utf8NoBom -Path (Join-Path $portableNoticeDir '说明.txt') -Content ($portableNoticeText + [Environment]::NewLine)
+
+        $editionSlug = ''
+        if ($currentEdition -eq 'NoProxy') {
+            $editionSlug = '-noproxy'
+        }
+
+        $zipName = 'AntigravitySuite-win-x64-v{0}{1}-portable.zip' -f $Version, $editionSlug
+        $zipPath = Join-Path $distRoot $zipName
+        New-ZipFromDirectory -SourceDirectory $stagingRoot -DestinationPath $zipPath -EntryRoot 'AntigravitySuite'
+        Assert-File -Path $zipPath -Description ('portable release archive (' + $currentEdition + ')')
+
+        # Verify the archive root is AntigravitySuite/ and, for the pure edition,
+        # that no cn/proxy_config entry slipped in.
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            foreach ($entry in $archive.Entries) {
+                if (-not $entry.FullName.StartsWith('AntigravitySuite/', [System.StringComparison]::Ordinal)) {
+                    throw ('Unexpected zip entry outside AntigravitySuite/: ' + $entry.FullName)
+                }
+                if ($currentEdition -eq 'NoProxy' -and
+                    $entry.FullName.StartsWith('AntigravitySuite/cn/proxy_config/', [System.StringComparison]::Ordinal)) {
+                    throw ('NoProxy archive contains a forbidden proxy entry: ' + $entry.FullName)
+                }
+            }
+        }
+        finally {
+            $archive.Dispose()
+        }
+
+        $zipHash = Get-Sha256 -Path $zipPath
+        $releaseArtifacts += [pscustomobject]@{ Name = $zipName; Path = $zipPath; Hash = $zipHash }
+
+        Write-Section ('Building single-file setup executable (' + $currentEdition + ')')
+        Assert-File -Path $cscPath -Description 'C# compiler (csc.exe)'
+        Assert-File -Path $setupProgramPath -Description 'setup entry point (Program.cs)'
+        Assert-File -Path $setupFormPath -Description 'setup form (SetupForm.cs)'
+        Assert-File -Path $setupManifestPath -Description 'setup manifest (app.manifest)'
+        Assert-File -Path $setupIconPath -Description 'setup application icon (app.ico)'
+        Assert-File -Path $setupMascotPath -Description 'setup mascot asset (mascot_done.png)'
+
+        $setupName = 'AntigravitySuite-win-x64-v{0}{1}-setup.exe' -f $Version, $editionSlug
+        $setupPath = Join-Path $distRoot $setupName
+
+        # Compile through a UTF-8 (BOM) response file: Windows PowerShell 5.1 and
+        # csc.exe then agree on non-ASCII paths such as 反重力日常.
+        $setupResponsePath = Join-Path $editionRoot 'setup-build.rsp'
+        $setupResponseLines = @(
+            '/nologo',
+            '/target:winexe',
+            '/optimize+'
+        )
+        if ($currentEdition -eq 'NoProxy') {
+            $setupResponseLines += '/define:NO_PROXY'
+        }
+        $setupResponseLines += @(
+            ('/win32icon:"' + $setupIconPath + '"'),
+            ('/win32manifest:"' + $setupManifestPath + '"'),
+            ('/resource:"' + $zipPath + '",AntigravitySuite.payload.zip'),
+            ('/resource:"' + $setupMascotPath + '",AntigravitySuite.mascot.png'),
+            '/r:System.dll',
+            '/r:System.Drawing.dll',
+            '/r:System.Windows.Forms.dll',
+            '/r:System.IO.Compression.dll',
+            '/r:System.IO.Compression.FileSystem.dll',
+            ('/out:"' + $setupPath + '"'),
+            ('"' + $setupProgramPath + '"'),
+            ('"' + $setupFormPath + '"')
+        )
+        $setupResponseEncoding = New-Object System.Text.UTF8Encoding($true)
+        [System.IO.File]::WriteAllText(
+            $setupResponsePath,
+            (($setupResponseLines -join [Environment]::NewLine) + [Environment]::NewLine),
+            $setupResponseEncoding)
+
+        & $cscPath '/utf8output' ('@' + $setupResponsePath)
+        if ($LASTEXITCODE -ne 0) {
+            throw ('csc.exe failed with exit code ' + $LASTEXITCODE + ' (' + $currentEdition + ')')
+        }
+        Assert-File -Path $setupPath -Description ('setup executable (' + $currentEdition + ')')
+        $setupHash = Get-Sha256 -Path $setupPath
+        $releaseArtifacts += [pscustomobject]@{ Name = $setupName; Path = $setupPath; Hash = $setupHash }
+
+        # The notice folder belongs only inside the portable archive; never leave
+        # it behind in the staging tree (or, below, in a deployed suite folder).
+        if (Test-Path -LiteralPath $portableNoticeDir) {
+            Remove-Item -LiteralPath $portableNoticeDir -Recurse -Force
+        }
     }
 
-    $zipHash = Get-Sha256 -Path $zipPath
     $checksumsPath = Join-Path $distRoot 'SHA256SUMS.txt'
-    $checksumLine = '{0}  {1}' -f $zipHash, $zipName
-    Write-Utf8NoBom -Path $checksumsPath -Content ($checksumLine + [Environment]::NewLine)
+    $checksumLines = @(foreach ($artifact in $releaseArtifacts) {
+        '{0}  {1}' -f $artifact.Hash, $artifact.Name
+    })
+    Write-Utf8NoBom -Path $checksumsPath -Content (($checksumLines -join [Environment]::NewLine) + [Environment]::NewLine)
 
     Write-Host ''
     Write-Host 'Release build complete.' -ForegroundColor Green
-    Write-Host ('  Archive:  ' + $zipPath)
-    Write-Host ('  SHA-256:  ' + $zipHash)
-    Write-Host ('  Sums:     ' + $checksumsPath)
+    foreach ($artifact in $releaseArtifacts) {
+        Write-Host ('  ' + $artifact.Name)
+        Write-Host ('    SHA-256: ' + $artifact.Hash)
+        Write-Host ('    Path:    ' + $artifact.Path)
+    }
+    Write-Host ('  Sums: ' + $checksumsPath)
 
     if ($DeployLocal) {
-        Write-Section 'Deploying to local suite directory'
+        Write-Section ('Deploying ' + $DeployEdition + ' edition to local suite directory')
         if ($env:OS -ne 'Windows_NT') {
             throw '-DeployLocal is only supported on Windows.'
+        }
+
+        $deployStagingRoot = $editionStagingRoots[$DeployEdition]
+        if (-not (Test-Path -LiteralPath $deployStagingRoot -PathType Container)) {
+            throw ('Staging folder for the ' + $DeployEdition + ' edition was not built: ' + $deployStagingRoot)
         }
 
         $deployRoot = [System.IO.Path]::GetFullPath($LocalDeployDir)
         New-Item -ItemType Directory -Force -Path $deployRoot | Out-Null
 
-        $deployConfig = Join-Path $deployRoot 'cn\proxy_config\config.json'
-        $hadExistingConfig = Test-Path -LiteralPath $deployConfig -PathType Leaf
+        $deployProxyDir = Join-Path $deployRoot 'cn\proxy_config'
+        $deployConfig = Join-Path $deployProxyDir 'config.json'
+        $hadExistingConfig = $false
 
         # Snapshot machine-local files that must survive a redeploy. Copy-Tree
         # only overwrites, but restoring from the snapshot also repairs damage
-        # from a partial/crashed copy or a future staging change.
+        # from a partial/crashed copy or a future staging change. suite-state.json
+        # and prism\config.json are never modified by the build; they are
+        # snapshotted here so a stale staging tree can never clobber them.
         $preservedDeployFiles = @(
-            @{
-                Path    = $deployConfig
-                Label   = 'cn\proxy_config\config.json'
-                Backup  = (Join-Path $workRoot 'preserve-proxy-config.json')
-            },
             @{
                 Path    = (Join-Path $deployRoot 'asar-cache.txt')
                 Label   = 'asar-cache.txt'
                 Backup  = (Join-Path $workRoot 'preserve-asar-cache.txt')
+            },
+            @{
+                Path    = (Join-Path $deployRoot 'suite-state.json')
+                Label   = 'suite-state.json'
+                Backup  = (Join-Path $workRoot 'preserve-suite-state.json')
+            },
+            @{
+                Path    = (Join-Path $deployRoot 'prism\config.json')
+                Label   = 'prism\config.json'
+                Backup  = (Join-Path $workRoot 'preserve-prism-config.json')
             }
         )
+        if ($DeployEdition -eq 'Full') {
+            $hadExistingConfig = Test-Path -LiteralPath $deployConfig -PathType Leaf
+            $preservedDeployFiles = @(
+                @{
+                    Path    = $deployConfig
+                    Label   = 'cn\proxy_config\config.json'
+                    Backup  = (Join-Path $workRoot 'preserve-proxy-config.json')
+                }
+            ) + $preservedDeployFiles
+        }
+
         foreach ($preserved in $preservedDeployFiles) {
             $preserved.Existed = Test-Path -LiteralPath $preserved.Path -PathType Leaf
             if ($preserved.Existed) {
@@ -571,11 +757,26 @@ try {
             }
         }
 
-        Copy-Item -LiteralPath (Join-Path $stagingRoot 'AntigravityLauncher.exe') -Destination (Join-Path $deployRoot 'AntigravityLauncher.exe') -Force
-        Copy-Tree -Source (Join-Path $stagingRoot 'runtime') -Destination (Join-Path $deployRoot 'runtime')
-        Copy-Tree -Source (Join-Path $stagingRoot 'cn') -Destination (Join-Path $deployRoot 'cn')
-        Copy-Tree -Source (Join-Path $stagingRoot 'prism') -Destination (Join-Path $deployRoot 'prism')
+        Copy-Item -LiteralPath (Join-Path $deployStagingRoot 'AntigravityLauncher.exe') -Destination (Join-Path $deployRoot 'AntigravityLauncher.exe') -Force
+        Copy-Tree -Source (Join-Path $deployStagingRoot 'runtime') -Destination (Join-Path $deployRoot 'runtime')
+        Copy-Tree -Source (Join-Path $deployStagingRoot 'cn') -Destination (Join-Path $deployRoot 'cn')
+        Copy-Tree -Source (Join-Path $deployStagingRoot 'prism') -Destination (Join-Path $deployRoot 'prism')
         Write-Host ('    Copied launcher, runtime, cn and prism to ' + $deployRoot)
+
+        # The NoProxy edition must never leave a proxy module behind: delete a
+        # stale cn\proxy_config (including any old version.dll / config.json).
+        if ($DeployEdition -eq 'NoProxy' -and (Test-Path -LiteralPath $deployProxyDir)) {
+            Remove-Item -LiteralPath $deployProxyDir -Recurse -Force
+            Write-Host '    Removed cn\proxy_config (NoProxy edition).'
+        }
+
+        # The portable-only notice folder must never linger in the deployed
+        # suite directory (e.g. left over from an earlier build).
+        $deployPortableNoticeDir = Join-Path $deployRoot '!便携版中的内容不可以删除'
+        if (Test-Path -LiteralPath $deployPortableNoticeDir) {
+            Remove-Item -LiteralPath $deployPortableNoticeDir -Recurse -Force
+            Write-Host '    Removed portable-only notice folder from the deployed suite.'
+        }
 
         foreach ($preserved in $preservedDeployFiles) {
             if (-not $preserved.Existed) { continue }
@@ -595,18 +796,20 @@ try {
             Write-Host ('    Preserved existing ' + $preserved.Label + '.')
         }
 
-        if ($hadExistingConfig) {
-            if ($importConfigFull) {
-                Write-Host '    Existing cn\proxy_config\config.json kept; -ImportProxyConfig was skipped to avoid overwriting it.'
+        if ($DeployEdition -eq 'Full') {
+            if ($hadExistingConfig) {
+                if ($importConfigFull) {
+                    Write-Host '    Existing cn\proxy_config\config.json kept; -ImportProxyConfig was skipped to avoid overwriting it.'
+                }
             }
-        }
-        elseif ($importConfigFull) {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $deployConfig) | Out-Null
-            Copy-Item -LiteralPath $importConfigFull -Destination $deployConfig -Force
-            Write-Host ('    Imported proxy config: ' + $importConfigFull)
-        }
-        else {
-            Write-Host '    No local proxy config present; the launcher will create one on first run.'
+            elseif ($importConfigFull) {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $deployConfig) | Out-Null
+                Copy-Item -LiteralPath $importConfigFull -Destination $deployConfig -Force
+                Write-Host ('    Imported proxy config: ' + $importConfigFull)
+            }
+            else {
+                Write-Host '    No local proxy config present; the launcher will create one on first run.'
+            }
         }
 
         $localAppData = [Environment]::GetFolderPath('LocalApplicationData')

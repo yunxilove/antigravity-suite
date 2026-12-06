@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/github/license/yunxilove/antigravity-suite?color=blue)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/yunxilove/antigravity-suite/total)](https://github.com/yunxilove/antigravity-suite/releases)
 
-> **English summary:** An all-in-one Windows launcher for the **Antigravity desktop IDE**, bundling Chinese localization, a transparent proxy that needs no TUN mode, and the Obsidian Prism optical UI. Shipped as a self-contained release — no .NET or Node.js required. **Desktop IDE only; the `agy` CLI is not supported.** Licensed under GPL-3.0. See [Credits & License](#致谢与开源协议credits--license).
+> **English summary:** An all-in-one Windows launcher for the **Antigravity desktop IDE**, bundling Chinese localization, an optional transparent proxy that needs no TUN mode, and the Obsidian Prism optical UI. Shipped as a self-contained release — no .NET or Node.js required. Two editions are provided: a **Full** 4-module build with the transparent proxy, and a **NoProxy** 3-module build for soft-router or always-on system-proxy / TUN users. **Desktop IDE only; the `agy` CLI is not supported.** Licensed under GPL-3.0. See [Credits & License](#致谢与开源协议credits--license).
 
 </div>
 
@@ -40,9 +40,26 @@
 > [!NOTE]
 > 本项目与 Google LLC 无任何隶属或授权关系。使用本工具即表示你已知晓：第三方注入与汉化可能随官方客户端更新而失效，请以 Release 页面的最新版本说明为准。
 
+## 版本选择指南（必看）
+
+发行版分为 **两个系列 × 两种包装（安装版 / 便携版）**，共 4 个文件。**两个系列面向不同的网络环境，请务必按自己的情况选择：**
+
+| 系列 | 安装版 | 便携版 | 模块 | 适用人群 |
+| --- | --- | --- | --- | --- |
+| **纯净无代理版** | `AntigravitySuite-win-x64-v*-noproxy-setup.exe` | `AntigravitySuite-win-x64-v*-noproxy-portable.zip` | **3 模块**：汉化 + 光学美化 + 快捷方式 | 已有**软路由 / 旁路由**等设备，或本地**梯子默认开着系统代理 / TUN 模式** |
+| **完整版（带透明代理）** | `AntigravitySuite-win-x64-v*-setup.exe` | `AntigravitySuite-win-x64-v*-portable.zip` | **4 模块**：汉化 + 透明代理 + 光学美化 + 快捷方式 | 没有软路由，也不想开启代理软件的「系统全局代理 / TUN 模式」 |
+
+> [!WARNING]
+> **有软路由 / 旁路由，或平时一直开着梯子的系统代理 / TUN 模式？请下载「纯净无代理版」（文件名含 `-noproxy-`）。**
+> 完整版会注入 `version.dll` 强制走本地代理端口。若你之后关闭了本地代理软件（本地端口不再监听），被注入的客户端可能卡死断网；这种环境应使用 noproxy 版本。
+
+- **纯净无代理版**：不注入 `version.dll`，不占用、不依赖任何本地代理端口，只提供「中文汉化 + 光学美化 + 快捷方式」的 3 模块面板。网络请求完全交给你现有的软路由 / 旁路由 / 系统代理 / TUN 模式。
+- **完整版（带透明代理）**：本质作用是——只要后台运行着代理客户端（保持本地端口监听，**即使不开代理软件里的代理模式开关**），注入后就会强制 Antigravity 默认经由该本地端口连接谷歌服务器。无需 TUN 模式，也不修改系统全局代理。
+
 ## 目录
 
 - [视觉预览](#视觉预览)
+- [版本选择指南（必看）](#版本选择指南必看)
 - [为什么是「三合一」](#为什么是三合一)
 - [功能亮点](#功能亮点)
 - [下载与安装](#下载与安装)
@@ -72,7 +89,7 @@ Release 包内置自包含启动器与精简版 `node.exe`，**无需预装 .NET
 | 快捷方式 | 图标 | 职责 |
 | --- | --- | --- |
 | **Antigravity** | 官方图标 | 日常启动，直接运行 `Antigravity.exe`（启用光学美化时附带 `--remote-debugging-port=0`），不经过启动器 |
-| **Antigravity Suite** | 猫娘图标 | 打开 Gemini-chan 4 模块控制面板：按需注入/卸载汉化、代理、Prism，修复官方快捷方式，一键修复或启动客户端 |
+| **Antigravity Suite** | 猫娘图标 | 打开 Gemini-chan 4 模块控制面板：按需注入/卸载汉化、代理、Prism，修复官方快捷方式，一键修复或启动软件 |
 
 不污染用户目录，不散落临时文件，卸载时便于整体清理。详见 [双快捷方式与控制面板（v1.0.2）](#双快捷方式与控制面板v102)。
 
@@ -103,18 +120,43 @@ Release 包内置自包含启动器与精简版 `node.exe`，**无需预装 .NET
 
 ## 下载与安装
 
-1. 前往 [Releases](https://github.com/yunxilove/antigravity-suite/releases) 下载最新 `AntigravitySuite-*.zip`。
-2. **方式 A（推荐）**：解压后双击 `AntigravityLauncher.exe`，按引导完成首次配置。
-3. **方式 B（静默安装）**：解压后在该目录打开终端，执行：
+前往 [Releases](https://github.com/yunxilove/antigravity-suite/releases) 下载最新版本。每个 Release 提供 **2 个系列 × 2 种包装 = 4 个文件**：先按上方的 [版本选择指南（必看）](#版本选择指南必看) 选系列，再在安装版与便携版中任选其一（同系列的两种包装功能完全一致）。
 
-   ```bat
-   AntigravityLauncher.exe --install
-   ```
+### 第一步：选择系列（必看）
 
-   启动器会将运行文件收纳至 `C:\AntigravitySuite\`，并在桌面创建 **Antigravity**（官方）与 **Antigravity Suite**（猫娘）两个快捷方式。
+| 你的网络环境 | 请选择 | 文件名特征 |
+| --- | --- | --- |
+| 已有**软路由 / 旁路由**，或梯子默认开着**系统代理 / TUN 模式** | **纯净无代理版**（3 模块） | 文件名含 `-noproxy-` |
+| 没有软路由，也不想开启系统全局代理 / TUN 模式 | **完整版（透明代理，4 模块）** | 文件名不含 `noproxy` |
 
-4. **日常使用：** 双击桌面上的 **Antigravity** 快捷方式直接启动客户端。
-5. **需要修复或调整时**（首次安装、客户端自动更新后汉化/代理失效）：双击 **Antigravity Suite** 猫娘快捷方式，在控制面板中点「一键修复」；完成后可点「启动软件」打开客户端，也可单独注入/卸载某个模块。
+- **纯净无代理版**：不注入 `version.dll` / 不占用本地端口，只提供「中文汉化 + 光学美化 + 快捷方式」3 模块面板。**有软路由或默认开梯子时请勿下载完整版**，避免关闭本地代理软件后客户端卡死断网。
+- **完整版（带透明代理）**：注入 `version.dll`，强制 Antigravity 经由你本机代理客户端监听的本地端口访问谷歌服务器。只要代理客户端在后台运行（端口保持监听，即使不开代理软件里的代理模式开关）即可正常使用。
+
+### 第二步：选择包装（安装版 或 便携版）
+
+#### 方式 A：标准安装版（推荐）`*-setup.exe`
+
+- 单文件安装包，双击打开图形安装向导。
+- 可自由选择安装位置，默认 `C:\AntigravitySuite`。
+- 安装完成后自动打开控制面板并完成首次注入。
+- **安装完成后该 `setup.exe` 可直接删除**，不会影响已安装的套件。
+
+#### 方式 B：便携版 `*-portable.zip`
+
+- 解压到一个固定目录后，直接双击根目录的 `AntigravityLauncher.exe`，即可自动注入并打开控制面板。
+- 目录顶部有 `!便携版中的内容不可以删除` 置顶提示文件夹，**请勿删除整个解压目录**。
+- 便携版不写入系统安装信息，适合放在 U 盘或自定义目录使用。
+
+> [!IMPORTANT]
+> **无论选择哪个系列、哪种包装，都只需双击 `AntigravityLauncher.exe`。** 请勿单独点击 `cn\` 目录中的 `.bat`，也不要手动运行 `prism\` 中的 `obsidian-prism-installer.exe`——启动器会自动完成对应模块的注入与挂载。
+
+> [!NOTE]
+> **3 模块 vs 4 模块：** 纯净无代理版的控制面板只有汉化、光学美化、快捷方式 3 个模块；完整版额外提供透明代理模块，共 4 个。两者的日常使用方式完全一致，区别仅在是否注入本地代理。
+
+安装或解压后：
+
+1. **日常使用：** 双击桌面上的 **Antigravity** 快捷方式直接启动客户端。
+2. **需要修复或调整时**（首次安装、客户端自动更新后汉化/代理失效）：双击 **Antigravity Suite** 猫娘快捷方式，在控制面板中点「一键修复」；完成后可点「启动软件」启动客户端，也可单独注入/卸载某个模块。
 
 > 若系统提示 SmartScreen，请核对下载来源为本仓库 Release，再选择「更多信息 → 仍要运行」。
 
@@ -122,7 +164,7 @@ Release 包内置自包含启动器与精简版 `node.exe`，**无需预装 .NET
 
 | 参数 | 作用 |
 | --- | --- |
-| *(无参数)* / 双击 **Antigravity Suite** | 打开 Gemini-chan 控制面板：显示汉化/代理/美化/快捷方式四模块状态，可逐项启用/停用、一键修复或启动客户端 |
+| *(无参数)* / 双击 **Antigravity Suite** | 打开 Gemini-chan 控制面板：显示汉化/代理/美化/快捷方式四模块状态，可逐项启用/停用、一键修复或启动软件 |
 | `--patch-only` | **只修复不启动**：执行汉化、代理注入、Prism 挂载与官方快捷方式修复，完成后退出 |
 | `--install` | 安装/初始化：收纳文件到 `C:\AntigravitySuite\`，创建两个桌面快捷方式，引导配置 |
 | `--config` | 重新打开配置向导（修改代理端口等） |
@@ -184,7 +226,7 @@ v1.0.2 起，日常启动仍由官方快捷方式直连客户端；「Antigravit
               ├─ 光学美化    挂载 / 卸载
               ├─ 快捷方式    修复官方「Antigravity」快捷方式
               ├─ 一键修复    按保存的偏好重新校准全部模块
-              └─ 启动软件    按需带调试端口启动 Antigravity
+              └─ 启动软件    按需带调试端口启动客户端
 ```
 
 - **独立模块操作：** 每个模块都能单独注入或卸载，互不影响；「改端口」只更新代理配置，不会丢失已保存的设置。

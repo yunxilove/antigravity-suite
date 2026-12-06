@@ -10,8 +10,10 @@ internal static class Program
     private static string Suite = "";
     private static bool Silent;
     private static string Log => Path.Combine(Suite, "launcher.log");
+#if !NO_PROXY
     private static string ConfigPath() => Path.Combine(Suite, "cn", "proxy_config", "config.json");
     private static string DisabledProxyPath() => Path.Combine(Suite, "cn", "proxy_config", ".proxy-disabled");
+#endif
     private static string PrismManifest() => Path.Combine(Suite, "prism", "manifest.json");
 
     [STAThread]
@@ -27,20 +29,17 @@ internal static class Program
 
         if (args.Contains("--uninstall")) { RestoreOrUninstall(dir, true); return; }
         if (args.Contains("--restore")) { RestoreOrUninstall(dir, false); return; }
+        if (args.Contains("--finalize-install")) { FinalizeInstall(dir); return; }
 
-        var defaultSuite = @"C:\AntigravitySuite";
-        var runningFromDefault = Path.GetFullPath(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))
-            .Equals(Path.GetFullPath(defaultSuite), StringComparison.OrdinalIgnoreCase);
-        var autoInstall = !args.Contains("--portable") && !args.Contains("--status") && !args.Contains("--install") &&
-            !runningFromDefault && !File.Exists(Path.Combine(defaultSuite, "AntigravityLauncher.exe")) && !Silent &&
-            MessageBox.Show($"是否将 Antigravity Suite 安装到 {defaultSuite} 并在桌面创建快捷方式？\n（选「否」将在当前目录便携运行）",
-                "Antigravity Suite", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
-        if (args.Contains("--install") || autoInstall)
+        // Only an explicit --install copies into C:\AntigravitySuite. Portable ZIP runs in place,
+        // and Setup EXE installs (any custom directory) finalize via --finalize-install instead.
+        if (args.Contains("--install"))
         {
-            Suite = defaultSuite;
+            Suite = @"C:\AntigravitySuite";
             InstallerService.InstallToSuite(AppContext.BaseDirectory, Suite, Silent);
             InstallerService.EnsurePrismJunction(Suite);
             InstallerService.CreateSuiteShortcut(Suite);
+            InstallerService.RegisterUninstallEntry(Suite);
             var installState = SuiteState.Load(Suite);
             if (dir is not null)
             {
@@ -64,7 +63,9 @@ internal static class Program
         }
 
         if (args.Contains("--status")) { Status(dir, state); return; }
+#if !NO_PROXY
         if (args.Contains("--config") || (dir is not null && !File.Exists(ConfigPath()) && !File.Exists(DisabledProxyPath()) && !Silent)) Configure();
+#endif
         if (noLaunch) return;
         if (dir is null) { Info(NoDir); return; }
 
@@ -79,12 +80,23 @@ internal static class Program
     {
         try
         {
+            var firstRun = !SuiteState.Exists(Suite);
             var snapshot = await Task.Run(async () =>
             {
                 form.SetStatus(MascotMood.Working, "正在检查环境…", "让我看看客户端有没有更新呀~", 15);
                 await Task.Delay(120);
-                form.SetStatus(MascotMood.Working, "正在读取模块状态…", "检查汉化、代理与美化配置…", 55);
-                await Task.Delay(120);
+
+                if (firstRun)
+                {
+                    form.SetStatus(MascotMood.Working, "正在完成首次配置…", "正在按偏好注入汉化、代理与美化~", 35);
+                    ApplyPreferencesCore(form, dir, state);
+                }
+                else
+                {
+                    form.SetStatus(MascotMood.Working, "正在读取模块状态…", "检查汉化、代理与美化配置…", 55);
+                }
+                await Task.Delay(110);
+
                 var built = BuildSnapshot(dir, state);
                 form.SetStatus(MascotMood.Working, "正在准备控制面板…", "马上就好~", 90);
                 await Task.Delay(110);
@@ -112,10 +124,17 @@ internal static class Program
             {
                 InstallerService.Kill("Antigravity");
                 if (!RunEngine($"--brand-title {state.BrandTitle} --no-kill", out var error)) { Info(error); return; }
+#if NO_PROXY
+                InstallerService.RemoveProxyFilesFromClient(dir);
+#else
                 // The localization engine can drop version.dll into the client; clear it when proxy is off.
                 if (!state.ProxyEnabled) InstallerService.RemoveProxyFilesFromClient(dir);
+#endif
             }
 
+#if NO_PROXY
+            InstallerService.RemoveProxyFilesFromClient(dir);
+#else
             if (state.ProxyEnabled)
             {
                 if (!InstallerService.SyncProxyFilesToClient(Suite, dir, false))
@@ -128,6 +147,7 @@ internal static class Program
             {
                 InstallerService.RemoveProxyFilesFromClient(dir);
             }
+#endif
 
             if (state.PrismEnabled && !prismInstalled)
                 InstallerService.RunPrism(Suite, "--install --silent --no-relaunch-prompt");
@@ -169,7 +189,11 @@ internal static class Program
             try { File.Delete(Path.Combine(Suite, "asar-cache.txt")); } catch { }
             var state = SuiteState.Load(Suite);
             state.LocalizationEnabled = false;
+#if !NO_PROXY
             state.ProxyEnabled = false;
+#else
+            InstallerService.RemoveProxyFilesFromClient(dir);
+#endif
             state.PrismEnabled = false;
             state.Save(Suite);
             Info("已卸载 Antigravity Suite。");
@@ -184,10 +208,32 @@ internal static class Program
         Info("已还原 Antigravity 原生状态。");
     }
 
+    /// <summary>
+    /// Called by Setup.exe after extracting into a custom directory: junction, shortcuts and the
+    /// HKCU uninstall entry are all created here so Setup needs no COM/registry/junction code.
+    /// Never launches Antigravity.
+    /// </summary>
+    private static void FinalizeInstall(string? dir)
+    {
+        InstallerService.EnsurePrismJunction(Suite);
+        InstallerService.CreateSuiteShortcut(Suite);
+        InstallerService.RegisterUninstallEntry(Suite);
+
+        if (dir is not null)
+        {
+            var exe = Path.Combine(dir, "Antigravity.exe");
+            if (SuiteState.Load(Suite).PrismEnabled) InstallerService.RepairOfficialShortcuts(exe);
+            else InstallerService.StripDebugPortFromOfficialShortcuts(exe);
+        }
+
+        Info("安装完成。");
+    }
+
     private static void Status(string? dir, SuiteState state)
     {
         if (dir is null) { Info(NoDir); return; }
         var prism = File.Exists(PrismManifest());
+#if !NO_PROXY
         var proxy = state.ProxyEnabled
             ? (InstallerService.SyncProxyFilesToClient(Suite, dir, false) ? "已同步" : "需更新")
             : "已停用 (保留配置)";
@@ -195,16 +241,31 @@ internal static class Program
              $"代理注入: {proxy}\n" +
              $"Prism: {(prism ? "已挂载" : "未安装")} (偏好: {(state.PrismEnabled ? "启用" : "停用")})\n" +
              $"客户端: {dir}");
+#else
+        Info($"汉化标记: {(Patched(dir) ? "已注入" : "缺失")} (偏好: {(state.LocalizationEnabled ? "启用" : "停用")})\n" +
+             $"Prism: {(prism ? "已挂载" : "未安装")} (偏好: {(state.PrismEnabled ? "启用" : "停用")})\n" +
+             $"客户端: {dir}");
+#endif
     }
 
+#if !NO_PROXY
     private static void Configure()
     {
         using var form = new ProxySetupForm(Suite);
         form.ShowDialog();
     }
+#endif
 
     // ---- Interactive control panel ----
 
+#if NO_PROXY
+    private static PanelActions CreatePanelActions(StatusMascotForm form, string dir, SuiteState state) => new(
+        ToggleLocalization: () => ToggleLocalization(form, dir, state),
+        TogglePrism: () => TogglePrism(form, dir, state),
+        RepairShortcut: () => RepairShortcut(form, dir, state),
+        RepairAll: () => RepairAll(form, dir, state),
+        LaunchApp: () => LaunchApp(form, dir, state));
+#else
     private static PanelActions CreatePanelActions(StatusMascotForm form, string dir, SuiteState state) => new(
         ToggleLocalization: () => ToggleLocalization(form, dir, state),
         ToggleProxy: () => ToggleProxy(form, dir, state),
@@ -213,6 +274,7 @@ internal static class Program
         RepairShortcut: () => RepairShortcut(form, dir, state),
         RepairAll: () => RepairAll(form, dir, state),
         LaunchApp: () => LaunchApp(form, dir, state));
+#endif
 
     private static void RefreshPanel(StatusMascotForm form, string dir, SuiteState state)
     {
@@ -274,13 +336,18 @@ internal static class Program
                 form.SetStatus(MascotMood.Working, "正在注入中文汉化…", "正在把界面变成熟悉的中文，稍等几秒！", 55);
                 if (!RunEngine($"--brand-title {state.BrandTitle} --no-kill", out var injectError))
                     throw new InvalidOperationException(injectError);
+#if NO_PROXY
+                InstallerService.RemoveProxyFilesFromClient(dir);
+#else
                 if (!state.ProxyEnabled) InstallerService.RemoveProxyFilesFromClient(dir);
+#endif
                 state.LocalizationEnabled = true;
                 state.Save(Suite);
                 RefreshPanel(form, dir, state);
             });
     }
 
+#if !NO_PROXY
     private static void ToggleProxy(StatusMascotForm form, string dir, SuiteState state)
     {
         var synced = state.ProxyEnabled && InstallerService.SyncProxyFilesToClient(Suite, dir, false);
@@ -344,6 +411,7 @@ internal static class Program
                 RefreshPanel(form, dir, state);
             });
     }
+#endif
 
     private static void TogglePrism(StatusMascotForm form, string dir, SuiteState state)
     {
@@ -391,45 +459,61 @@ internal static class Program
         });
     }
 
+    /// <summary>
+    /// Applies every enabled module, ensures the Prism junction and rewrites shortcuts.
+    /// Shared by first-run setup and "Repair all" so patching logic exists in exactly one place.
+    /// </summary>
+    private static void ApplyPreferencesCore(StatusMascotForm form, string dir, SuiteState state)
+    {
+        state.Save(Suite); // normalizes the legacy ".proxy-disabled" marker
+        InstallerService.EnsurePrismJunction(Suite);
+        InstallerService.Kill("Antigravity");
+
+        if (state.LocalizationEnabled)
+        {
+            form.SetStatus(MascotMood.Working, "正在重新注入汉化…", "正在写入中文补丁…", 35);
+            if (!RunEngine($"--brand-title {state.BrandTitle} --no-kill", out var error))
+                throw new InvalidOperationException(error);
+#if !NO_PROXY
+            if (!state.ProxyEnabled) InstallerService.RemoveProxyFilesFromClient(dir);
+#endif
+        }
+
+#if NO_PROXY
+        InstallerService.RemoveProxyFilesFromClient(dir);
+#else
+        if (state.ProxyEnabled)
+        {
+            form.SetStatus(MascotMood.Working, "正在同步透明代理…", "正在写入代理文件…", 60);
+            InstallerService.SyncProxyFilesToClient(Suite, dir, true);
+        }
+        else
+        {
+            InstallerService.RemoveProxyFilesFromClient(dir);
+        }
+#endif
+
+        var exe = Path.Combine(dir, "Antigravity.exe");
+        if (state.PrismEnabled)
+        {
+            form.SetStatus(MascotMood.Working, "正在校准光学美化…", "正在检查 Prism 与守护进程~", 80);
+            if (!File.Exists(PrismManifest()))
+                InstallerService.RunPrism(Suite, "--install --silent --no-relaunch-prompt");
+            InstallerService.RepairOfficialShortcuts(exe);
+            InstallerService.StartWatcher(Suite);
+        }
+        else
+        {
+            InstallerService.StripDebugPortFromOfficialShortcuts(exe);
+        }
+        InstallerService.CreateSuiteShortcut(Suite);
+    }
+
     private static void RepairAll(StatusMascotForm form, string dir, SuiteState state)
     {
         RunBusyAction(form, dir, state, "正在按偏好修复全部模块…", "正在重新校准汉化、代理与美化~", () =>
         {
-            state.Save(Suite); // normalizes the legacy ".proxy-disabled" marker
-            InstallerService.Kill("Antigravity");
-
-            if (state.LocalizationEnabled)
-            {
-                form.SetStatus(MascotMood.Working, "正在重新注入汉化…", "正在写入中文补丁…", 35);
-                if (!RunEngine($"--brand-title {state.BrandTitle} --no-kill", out var error))
-                    throw new InvalidOperationException(error);
-                if (!state.ProxyEnabled) InstallerService.RemoveProxyFilesFromClient(dir);
-            }
-
-            if (state.ProxyEnabled)
-            {
-                form.SetStatus(MascotMood.Working, "正在同步透明代理…", "正在写入代理文件…", 60);
-                InstallerService.SyncProxyFilesToClient(Suite, dir, true);
-            }
-            else
-            {
-                InstallerService.RemoveProxyFilesFromClient(dir);
-            }
-
-            var exe = Path.Combine(dir, "Antigravity.exe");
-            if (state.PrismEnabled)
-            {
-                form.SetStatus(MascotMood.Working, "正在校准光学美化…", "正在检查 Prism 与守护进程~", 80);
-                if (!File.Exists(PrismManifest()))
-                    InstallerService.RunPrism(Suite, "--install --silent --no-relaunch-prompt");
-                InstallerService.RepairOfficialShortcuts(exe);
-                InstallerService.StartWatcher(Suite);
-            }
-            else
-            {
-                InstallerService.StripDebugPortFromOfficialShortcuts(exe);
-            }
-            InstallerService.CreateSuiteShortcut(Suite);
+            ApplyPreferencesCore(form, dir, state);
 
             form.SetStatus(MascotMood.Done, "全部修复完成！", "所有模块都已按你的偏好就绪~", 100);
             Thread.Sleep(1500);
@@ -451,6 +535,7 @@ internal static class Program
         }
     }
 
+#if !NO_PROXY
     private static bool? PromptProxySetup(StatusMascotForm form)
     {
         if (form.IsDisposed) return null;
@@ -467,6 +552,7 @@ internal static class Program
         catch (ObjectDisposedException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
+#endif
 
     // ---- Snapshot & helpers ----
 
@@ -474,8 +560,21 @@ internal static class Program
     {
         var prismInstalled = File.Exists(PrismManifest());
         var locInjected = Patched(dir);
-        var proxyInSync = InstallerService.SyncProxyFilesToClient(Suite, dir, false);
         var shortcutReady = ShortcutReady(state.PrismEnabled);
+#if NO_PROXY
+        var needsRepair = locInjected != state.LocalizationEnabled ||
+                          prismInstalled != state.PrismEnabled ||
+                          !shortcutReady;
+
+        return new PanelSnapshot(
+            LocInjected: locInjected,
+            LocPreferred: state.LocalizationEnabled,
+            PrismInstalled: prismInstalled,
+            PrismPreferred: state.PrismEnabled,
+            ShortcutReady: shortcutReady,
+            NeedsRepair: needsRepair);
+#else
+        var proxyInSync = InstallerService.SyncProxyFilesToClient(Suite, dir, false);
         var needsRepair = locInjected != state.LocalizationEnabled ||
                           proxyInSync != state.ProxyEnabled ||
                           prismInstalled != state.PrismEnabled ||
@@ -491,6 +590,7 @@ internal static class Program
             PrismPreferred: state.PrismEnabled,
             ShortcutReady: shortcutReady,
             NeedsRepair: needsRepair);
+#endif
     }
 
     private static bool ShortcutReady(bool prism)

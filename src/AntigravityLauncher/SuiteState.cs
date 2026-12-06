@@ -13,8 +13,13 @@ internal sealed class SuiteState
 
     public bool LocalizationEnabled { get; set; } = true;
     public string BrandTitle { get; set; } = "english";
+#if !NO_PROXY
     public bool ProxyEnabled { get; set; } = true;
+#endif
     public bool PrismEnabled { get; set; } = true;
+
+    /// <summary>True when suite-state.json has already been written for this suite root (i.e. not first run).</summary>
+    public static bool Exists(string suiteRoot) => File.Exists(Path.Combine(suiteRoot, FileName));
 
     /// <summary>Reads suite-state.json, falling back to the legacy .proxy-disabled marker.</summary>
     public static SuiteState Load(string suiteRoot)
@@ -29,10 +34,11 @@ internal sealed class SuiteState
             catch { }
         }
 
-        return new SuiteState
-        {
-            ProxyEnabled = !File.Exists(Path.Combine(suiteRoot, "cn", "proxy_config", ".proxy-disabled"))
-        };
+        var fallback = new SuiteState();
+#if !NO_PROXY
+        fallback.ProxyEnabled = !File.Exists(Path.Combine(suiteRoot, "cn", "proxy_config", ".proxy-disabled"));
+#endif
+        return fallback;
     }
 
     /// <summary>Writes suite-state.json atomically and keeps the legacy marker in sync.</summary>
@@ -44,6 +50,7 @@ internal sealed class SuiteState
         File.WriteAllText(temp, JsonSerializer.Serialize(this, Options));
         File.Move(temp, path, true);
 
+#if !NO_PROXY
         var marker = Path.Combine(suiteRoot, "cn", "proxy_config", ".proxy-disabled");
         if (ProxyEnabled)
         {
@@ -54,5 +61,6 @@ internal sealed class SuiteState
             Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
             File.WriteAllText(marker, "disabled");
         }
+#endif
     }
 }

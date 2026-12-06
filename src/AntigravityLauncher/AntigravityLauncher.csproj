@@ -10,7 +10,13 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(DisableProxyModule)' == 'true'">
+    <DefineConstants>$(DefineConstants);NO_PROXY</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\*.png" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(DisableProxyModule)' == 'true'">
+    <Compile Remove="ProxySetupForm.cs" />
   </ItemGroup>
 </Project>

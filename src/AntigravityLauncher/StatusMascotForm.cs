@@ -19,6 +19,15 @@ internal enum ViewMode
     Panel,
 }
 
+#if NO_PROXY
+internal sealed record PanelSnapshot(
+    bool LocInjected,
+    bool LocPreferred,
+    bool PrismInstalled,
+    bool PrismPreferred,
+    bool ShortcutReady,
+    bool NeedsRepair);
+#else
 internal sealed record PanelSnapshot(
     bool LocInjected,
     bool LocPreferred,
@@ -29,7 +38,16 @@ internal sealed record PanelSnapshot(
     bool PrismPreferred,
     bool ShortcutReady,
     bool NeedsRepair);
+#endif
 
+#if NO_PROXY
+internal sealed record PanelActions(
+    Action ToggleLocalization,
+    Action TogglePrism,
+    Action RepairShortcut,
+    Action RepairAll,
+    Action LaunchApp);
+#else
 internal sealed record PanelActions(
     Action ToggleLocalization,
     Action ToggleProxy,
@@ -38,6 +56,7 @@ internal sealed record PanelActions(
     Action RepairShortcut,
     Action RepairAll,
     Action LaunchApp);
+#endif
 
 /// <summary>Borderless mascot card that narrates the launch pipeline on a white signboard.</summary>
 internal sealed class StatusMascotForm : Form
@@ -48,8 +67,13 @@ internal sealed class StatusMascotForm : Form
     private const double EntranceDurationMs = 260d;
     private const double ProgressEase = 0.22d;
 
+#if NO_PROXY
+    private const int PanelRowHeightBase = 52;
+    private const int PanelRowStartYBase = 124;
+#else
     private const int PanelRowHeightBase = 44;
     private const int PanelRowStartYBase = 122;
+#endif
     private const int PanelLabelXBase = 338;
     private const int PanelLabelWidthBase = 76;
     private const int PanelStatusXBase = 420;
@@ -60,7 +84,11 @@ internal sealed class StatusMascotForm : Form
     private const int PanelButtonGapBase = 8;
     private const int PanelButtonRightInsetBase = 4;
 
+#if NO_PROXY
+    private static readonly string[] RowLabels = ["中文汉化", "光学美化", "快捷方式"];
+#else
     private static readonly string[] RowLabels = ["中文汉化", "透明代理", "光学美化", "快捷方式"];
+#endif
 
     private static readonly Color TitleColor = ColorTranslator.FromHtml("#1A1D2E");
     private static readonly Color BodyColor = ColorTranslator.FromHtml("#4B5270");
@@ -553,7 +581,7 @@ internal sealed class StatusMascotForm : Form
         using var divider = new Pen(DividerColor);
         g.DrawLine(divider, box.X, S(115), box.Right, S(115));
 
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < RowLabels.Length; i++)
             DrawPanelRow(g, i);
 
         g.DrawLine(divider, box.X, box.Bottom - S(46), box.Right, box.Bottom - S(46));
@@ -614,6 +642,15 @@ internal sealed class StatusMascotForm : Form
         0 => s.LocInjected
             ? (true, "已注入", StatusGreen, DotGreen)
             : (false, "未注入", StatusGray, DotGray),
+#if NO_PROXY
+        1 => s.PrismInstalled
+            ? (true, "已挂载", StatusGreen, DotGreen)
+            : (false, "已卸载", StatusGray, DotGray),
+        _ => s.ShortcutReady
+            ? (true, "直启就绪", StatusGreen, DotGreen)
+            : (false, "需修复", StatusAmber, DotAmber),
+    };
+#else
         1 => s.ProxySynced
             ? (true, DescribeProxy(s), StatusGreen, DotGreen)
             : (false, "已停用", StatusGray, DotGray),
@@ -639,13 +676,19 @@ internal sealed class StatusMascotForm : Form
         }
         return "已启用";
     }
+#endif
 
     private static string ActionText(int index, PanelSnapshot s) => index switch
     {
         0 => s.LocInjected ? "卸载" : "注入",
+#if NO_PROXY
+        1 => s.PrismInstalled ? "卸载" : "挂载",
+        _ => "修复",
+#else
         1 => s.ProxySynced ? "卸载" : "注入",
         2 => s.PrismInstalled ? "卸载" : "挂载",
         _ => "修复",
+#endif
     };
 
     private void BuildPanelButtons(PanelSnapshot snapshot, PanelActions actions)
@@ -653,6 +696,16 @@ internal sealed class StatusMascotForm : Form
         ClearPanelButtons();
         SuspendLayout();
 
+#if NO_PROXY
+        AddPanelButton(ActionText(0, snapshot),
+            RowButtonRect(0, S(PanelSingleButtonWidthBase), 0), !snapshot.LocInjected, actions.ToggleLocalization);
+
+        AddPanelButton(ActionText(1, snapshot),
+            RowButtonRect(1, S(PanelSingleButtonWidthBase), 0), !snapshot.PrismInstalled, actions.TogglePrism);
+
+        AddPanelButton(ActionText(2, snapshot),
+            RowButtonRect(2, S(PanelSingleButtonWidthBase), 0), !snapshot.ShortcutReady, actions.RepairShortcut);
+#else
         AddPanelButton(ActionText(0, snapshot),
             RowButtonRect(0, S(PanelSingleButtonWidthBase), 0), !snapshot.LocInjected, actions.ToggleLocalization);
 
@@ -667,6 +720,7 @@ internal sealed class StatusMascotForm : Form
 
         AddPanelButton(ActionText(3, snapshot),
             RowButtonRect(3, S(PanelSingleButtonWidthBase), 0), !snapshot.ShortcutReady, actions.RepairShortcut);
+#endif
 
         // Bottom centered bar: 112 + 112 + 82 + 12 + 12 = 330 (logical px)
         var barHeight = S(34);
@@ -721,9 +775,16 @@ internal sealed class StatusMascotForm : Form
         return new Rectangle(x, rowY + (rowH - buttonH) / 2, width, buttonH);
     }
 
-    private int RowFirstButtonX(int index) => index == 1
-        ? RowButtonRect(1, S(PanelProxyEditWidthBase), S(PanelProxyToggleWidthBase + PanelButtonGapBase)).X
-        : RowButtonRect(index, S(PanelSingleButtonWidthBase), 0).X;
+    private int RowFirstButtonX(int index)
+    {
+#if NO_PROXY
+        return RowButtonRect(index, S(PanelSingleButtonWidthBase), 0).X;
+#else
+        return index == 1
+            ? RowButtonRect(1, S(PanelProxyEditWidthBase), S(PanelProxyToggleWidthBase + PanelButtonGapBase)).X
+            : RowButtonRect(index, S(PanelSingleButtonWidthBase), 0).X;
+#endif
+    }
 
     private void LayoutActionButtons()
     {

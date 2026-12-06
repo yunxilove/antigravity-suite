@@ -61,4 +61,5 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.zip
+            dist/*.exe
             dist/SHA256SUMS.txt

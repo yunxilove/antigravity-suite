@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace AntigravityLauncher;
 
@@ -31,25 +32,60 @@ internal static class InstallerService
 
     public static void EnsurePrismJunction(string suiteRoot)
     {
-        var prism = Path.Combine(suiteRoot, "prism");
+        var prism = TrimTrailingSeparators(Path.GetFullPath(Path.Combine(suiteRoot, "prism")));
         Directory.CreateDirectory(prism);
-        if (Directory.Exists(PrismSource) && !IsJunction(PrismSource))
+
+        if (Directory.Exists(PrismSource))
         {
-            Kill("obsidian-prism-watcher");
-            foreach (var item in Directory.EnumerateFileSystemEntries(PrismSource))
+            if (!IsJunction(PrismSource))
             {
-                var target = Path.Combine(prism, Path.GetFileName(item));
-                if (File.Exists(target) || Directory.Exists(target)) continue;
-                if (Directory.Exists(item)) Directory.Move(item, target);
-                else File.Move(item, target);
+                Kill("obsidian-prism-watcher");
+                foreach (var item in Directory.EnumerateFileSystemEntries(PrismSource))
+                {
+                    var target = Path.Combine(prism, Path.GetFileName(item));
+                    if (File.Exists(target) || Directory.Exists(target)) continue;
+                    if (Directory.Exists(item)) Directory.Move(item, target);
+                    else File.Move(item, target);
+                }
+                try { Directory.Delete(PrismSource, true); } catch { return; }
             }
-            try { Directory.Delete(PrismSource, true); } catch { return; }
+            else
+            {
+                // A junction may point at a stale suite root (e.g. Portable folder -> custom Setup folder).
+                // Resolve it and only recreate the link when it points somewhere else.
+                var target = new DirectoryInfo(PrismSource).ResolveLinkTarget(false)?.FullName;
+                if (target is not null &&
+                    string.Equals(TrimTrailingSeparators(Path.GetFullPath(target)), prism, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                RemoveJunctionLink(PrismSource);
+            }
         }
+
         if (Directory.Exists(PrismSource)) return;
         using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{PrismSource}\" \"{prism}\"")
         { UseShellExecute = false, CreateNoWindow = true });
         process?.WaitForExit();
     }
+
+    /// <summary>Deletes only the junction reparse point; never touches the link target's contents.</summary>
+    private static void RemoveJunctionLink(string path)
+    {
+        // Directory.Delete(path, recursive: false) removes the reparse point itself, not the target.
+        try { Directory.Delete(path, false); } catch { }
+        if (!Directory.Exists(path)) return;
+
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c rmdir \"{path}\"")
+            { UseShellExecute = false, CreateNoWindow = true });
+            process?.WaitForExit();
+        }
+        catch { }
+    }
+
+    private static string TrimTrailingSeparators(string path) =>
+        path.Length > 3 ? path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : path;
 
     /// <summary>Creates "Antigravity Suite.lnk" on the desktop, pointing at the patcher/launcher.</summary>
     public static void CreateSuiteShortcut(string suiteRoot)
@@ -93,11 +129,31 @@ internal static class InstallerService
     {
         Directory.CreateDirectory(suiteRoot);
         CopyTree(Path.Combine(sourceDir, "runtime"), Path.Combine(suiteRoot, "runtime"), []);
+#if NO_PROXY
+        CopyTree(Path.Combine(sourceDir, "cn"), Path.Combine(suiteRoot, "cn"), []);
+        try
+        {
+            var proxyConfig = Path.Combine(suiteRoot, "cn", "proxy_config");
+            if (Directory.Exists(proxyConfig)) Directory.Delete(proxyConfig, true);
+        }
+        catch { }
+#else
         CopyTree(Path.Combine(sourceDir, "cn"), Path.Combine(suiteRoot, "cn"), ["proxy_config\\config.json"]);
-        CopyTree(Path.Combine(sourceDir, "prism"), Path.Combine(suiteRoot, "prism"), ["config.json"]);
+#endif
+        CopyTree(Path.Combine(sourceDir, "prism"), Path.Combine(suiteRoot, "prism"), ["config.json"], ["wallpapers\\"]);
         var exe = Path.Combine(sourceDir, "AntigravityLauncher.exe");
         var dest = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
         if (File.Exists(exe) && !Path.GetFullPath(exe).Equals(Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase)) File.Copy(exe, dest, true);
+
+        // Per-install state must survive an update: seed it only when the destination has none yet.
+        foreach (var name in new[] { "suite-state.json", "asar-cache.txt" })
+        {
+            var source = Path.Combine(sourceDir, name);
+            var target = Path.Combine(suiteRoot, name);
+            if (!File.Exists(source) || File.Exists(target)) continue;
+            if (Path.GetFullPath(source).Equals(Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) continue;
+            File.Copy(source, target);
+        }
     }
 
     public static void Uninstall(string suiteRoot, string antigravityDir, string nodeExe)
@@ -111,6 +167,28 @@ internal static class InstallerService
 
         var official = Path.Combine(Desktop, "Antigravity.lnk");
         if (File.Exists(official)) CleanOfficialShortcut(official, suiteRoot);
+
+        try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKeyPath, false); } catch { }
+    }
+
+    private const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AntigravitySuite";
+
+    /// <summary>Registers the suite in HKCU Add/Remove Programs (used by custom-directory Setup installs).</summary>
+    public static void RegisterUninstallEntry(string suiteRoot)
+    {
+        var exe = Path.Combine(suiteRoot, "AntigravityLauncher.exe");
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(UninstallKeyPath);
+            if (key is null) return;
+            key.SetValue("DisplayName", "Antigravity Suite");
+            key.SetValue("InstallLocation", suiteRoot);
+            key.SetValue("DisplayIcon", $"{exe},0");
+            key.SetValue("UninstallString", $"\"{exe}\" --uninstall");
+            key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
+        catch { }
     }
 
     private static void CleanOfficialShortcut(string path, string suiteRoot)
@@ -177,6 +255,7 @@ internal static class InstallerService
     }
 
     /// <summary>Compares client proxy files by SHA-256; optionally copies them. Returns true when fully in sync.</summary>
+#if !NO_PROXY
     public static bool SyncProxyFilesToClient(string suiteRoot, string antigravityDir, bool copy)
     {
         var source = Path.Combine(suiteRoot, "cn", "proxy_config");
@@ -206,6 +285,7 @@ internal static class InstallerService
         }
         return inSync;
     }
+#endif
 
     /// <summary>Uninstalls Prism without --purge-data, preserving config.json and wallpapers/.</summary>
     public static void UninstallPrism(string suiteRoot, string antigravityDir)
@@ -217,6 +297,7 @@ internal static class InstallerService
     }
 
     /// <summary>Returns e.g. "socks5 127.0.0.1:7897", or "未配置" when no usable config exists.</summary>
+#if !NO_PROXY
     public static string GetProxySummary(string suiteRoot)
     {
         var path = Path.Combine(suiteRoot, "cn", "proxy_config", "config.json");
@@ -238,6 +319,7 @@ internal static class InstallerService
         catch { }
         return "未配置";
     }
+#endif
 
     public static string NodeExe(string suiteRoot)
     {
@@ -268,7 +350,7 @@ internal static class InstallerService
         { WorkingDirectory = Path.GetDirectoryName(watcher)!, UseShellExecute = false, CreateNoWindow = true })?.Dispose();
     }
 
-    private static void CopyTree(string source, string dest, string[] keepExisting)
+    private static void CopyTree(string source, string dest, string[] keepExisting, string[]? keepExistingPrefixes = null)
     {
         if (!Directory.Exists(source)) return;
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
@@ -276,7 +358,9 @@ internal static class InstallerService
             var relative = Path.GetRelativePath(source, file);
             var target = Path.Combine(dest, relative);
             if (Path.GetFullPath(file).Equals(Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) continue;
-            if (keepExisting.Contains(relative, StringComparer.OrdinalIgnoreCase) && File.Exists(target)) continue;
+            if (File.Exists(target) &&
+                (keepExisting.Contains(relative, StringComparer.OrdinalIgnoreCase) ||
+                 (keepExistingPrefixes?.Any(p => relative.StartsWith(p, StringComparison.OrdinalIgnoreCase)) ?? false))) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target, true);
         }
